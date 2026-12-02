@@ -74,11 +74,23 @@ export function createGitGraphBridge(transport: { invoke: (channel: string, ...a
     save: (path, data) => transport.invoke('improvements:save', path, data),
   },
   agent: {
+    quotas: () => transport.invoke('agent:quotas'),
     send: (path, request) => transport.invoke('agent:send', path, request),
+    continue: (id, prompt) => transport.invoke('agent:continue', id, prompt),
     cancel: id => transport.invoke('agent:cancel', id),
+    permission: (id, requestId, allow, remember) => transport.invoke('agent:permission', id, requestId, allow, remember),
     load: path => transport.invoke('agent:load', path),
     save: (path, data) => transport.invoke('agent:save', path, data),
     onEvent: callback => { const listener = (_event, id, payload) => callback(id, payload); transport.on('agent:event', listener); return () => transport.removeListener('agent:event', listener) },
+  },
+  routines: {
+    load: path => transport.invoke('routines:load', path),
+    save: (path, data) => transport.invoke('routines:save', path, data),
+  },
+  tasks: {
+    create: (root, id, title, prompt, issue, routine) => transport.invoke('tasks:create', root, id, title, prompt, issue, routine),
+    list: root => transport.invoke('tasks:list', root),
+    delete: (root, id) => transport.invoke('tasks:delete', root, id),
   },
   settings: { read: () => transport.invoke('settings:read'), set: (key, value) => transport.invoke('settings:set', key, value), revealFile: () => transport.invoke('settings:reveal-file'), readFile: () => transport.invoke('settings:read-file'), export: () => transport.invoke('settings:export'), import: () => transport.invoke('settings:import') },
   projects: {

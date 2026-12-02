@@ -1,5 +1,29 @@
 import type { ReactNode } from 'react'
 
+export type AgentTool = { id?: string | null; name: string; detail: string; input?: unknown; result?: unknown; isError?: boolean }
+export type AgentUsage = { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+export interface TaskIssue { number: number; title: string; url: string }
+export interface TaskRoutine { id: string; title: string }
+export interface AgentTask {
+  id: string; title: string; branch: string; baseBranch: string; baseCommit: string; worktree: string
+  repoKey: string; prompt: string; status: 'creating' | 'created' | 'failed'; createdAt: number; error: string | null
+  issue?: TaskIssue
+  /** Set when the task is a run of a saved routine; those runs live in the routine's history, not the board. */
+  routine?: TaskRoutine
+}
+/** A saved prompt the user launches on demand as a new agent task. */
+export interface AgentRoutine { id: string; title: string; prompt: string; createdAt: number; updatedAt: number; lastRunAt?: number | null }
+export type AgentEvent =
+  | { type: 'rateLimit'; info: { status?: string; rateLimitType?: string; utilization?: number; resetsAt?: number; unifiedWindows?: Record<string, { utilization?: number; resetsAt?: number }> } }
+  | { type: 'closed' }
+  | { type: 'session'; sessionId: string }
+  | { type: 'delta'; text: string }
+  | { type: 'tools'; tools: AgentTool[]; tokens?: number }
+  | { type: 'toolResults'; results: { toolUseId: string; content: unknown; isError: boolean }[] }
+  | { type: 'permission'; requestId: string; tool: string; input: unknown }
+  | { type: 'permissionAutoAllowed'; tool: string; input: unknown; source?: 'session' | 'project' }
+  | { type: 'done'; text: string; error?: boolean; cancelled?: boolean; sessionId?: string | null; contextWindow?: number; costUsd?: number; usage?: AgentUsage }
+
 export interface Change {
   x: string
   y: string
@@ -133,6 +157,11 @@ export interface RenderOptions {
 export interface ReleaseInfo { version: string; lastTag: string | null; commits: string[]; dirty: boolean; branch: string; running: boolean }
 
 /** API exposed to React by the Tauri bridge; IPC results are untyped JSON. */
+export interface FilePreview {
+  content: string
+  truncated: boolean
+}
+
 export interface GitGraphApi {
   isPackaged(): Promise<boolean>
   releaseInfo(): Promise<ReleaseInfo>
@@ -154,7 +183,7 @@ export interface GitGraphApi {
   aiFiles(path: string): Promise<{ files: { name: string, path: string, directory: boolean }[], truncated: boolean }>
   documentationFiles(path: string, includeFolders: string[]): Promise<{ files: { name: string, path: string, directory: boolean }[], truncated: boolean }>
   searchFiles(path: string, query: string): Promise<{ files: { name: string, path: string, directory: boolean }[], truncated: boolean }>
-  previewFile(path: string, file: string): Promise<string>
+  previewFile(path: string, file: string): Promise<FilePreview>
   fileHistory(path: string, file: string, rev?: string): Promise<any>
   fileBlame(path: string, file: string, rev?: string): Promise<any>
   conflictState(path: string): Promise<{ operation: string | null, files: string[] }>
@@ -207,11 +236,23 @@ export interface GitGraphApi {
     save(path: string, data: any[]): Promise<void>
   }
   agent: {
+    quotas(): Promise<Record<string, Record<string, { utilization?: number; resetsAt?: number | string }> | null>>;
     send(path: string, request: any): Promise<string>
+    continue(id: string, prompt: string): Promise<void>
     cancel(id: string): Promise<void>
+    permission(id: string, requestId: string, allow: boolean, remember: boolean): Promise<void>
     load(path: string): Promise<any>
     save(path: string, data: any): Promise<any>
-    onEvent(callback: (id: string, payload: any) => void): () => void
+    onEvent(callback: (id: string, payload: AgentEvent) => void): () => void
+  }
+  routines: {
+    load(path: string): Promise<AgentRoutine[]>
+    save(path: string, data: AgentRoutine[]): Promise<void>
+  }
+  tasks: {
+    create(root: string, id: string, title: string, prompt: string, issue?: TaskIssue, routine?: TaskRoutine): Promise<AgentTask>
+    list(root: string): Promise<AgentTask[]>
+    delete(root: string, id: string): Promise<void>
   }
   settings: { read(): Promise<any>; set(key: string, value: any): Promise<any>; revealFile(): Promise<void>; readFile(): Promise<string>; export(): Promise<boolean>; import(): Promise<number | null> }
   projects: {

@@ -2,7 +2,7 @@ mod actions;
 mod agent;
 mod branches;
 mod commit;
-mod commit_message;
+use agent::commit_message;
 mod conflicts;
 mod data_store;
 mod diff;
@@ -32,6 +32,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(settings::SettingsLock::default())
         .manage(agent::AgentRuns::default())
+        .manage(agent::tasks::TasksLock::default())
         .manage(tokens::TokensLock::default())
         .manage(commit_message::MessageRuns::default())
         .manage(data_store::DataLock::default())
@@ -100,8 +101,14 @@ pub fn run() {
             commit::commit_push,
             staging::apply_hunk,
             staging::discard_hunk,
+            agent::quota::agent_quotas,
             agent::agent_send,
+            agent::tasks::task_create_worktree,
+            agent::tasks::task_list,
+            agent::tasks::task_delete,
+            agent::agent_continue,
             agent::agent_cancel,
+            agent::agent_permission,
             commit_message::generate_message,
             commit_message::cancel_message,
             open_ops::open_repo,
@@ -120,7 +127,10 @@ pub fn run() {
         ])
         .on_window_event(|window, event| {
             // Minimized windows are not reliably reported as 0x0 (Windows), so ask the window itself.
-            if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+            if matches!(
+                event,
+                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
+            ) {
                 use tauri::{Emitter, Manager};
                 let minimized = window.is_minimized().unwrap_or(false);
                 let state = window.state::<WindowState>();

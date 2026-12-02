@@ -56,7 +56,7 @@ export function FormDialog({ title, description, fields = [], checks = [], choic
 }
 
 // items: [{ label, run, danger, disabled } | null (separator)]
-export function ContextMenu({ x, y, items, label = 'Acciones', onClose }: { x: number; y: number; items: (MenuItem | null)[]; label?: string; onClose: () => void }) {
+export function ContextMenu({ x, y, items, label = 'Acciones', className = '', onClose }: { x: number; y: number; items: (MenuItem | null)[]; label?: string; className?: string; onClose: () => void }) {
   const ref = useRef<any>(null)
   useEffect(() => {
     ref.current?.querySelector('button:not(:disabled)')?.focus()
@@ -71,7 +71,11 @@ export function ContextMenu({ x, y, items, label = 'Acciones', onClose }: { x: n
     window.addEventListener('pointerdown', outside); window.addEventListener('keydown', key)
     return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', key) }
   }, [onClose])
-  return <div ref={ref} className="commit-menu" role="menu" aria-label={label} style={{ left: Math.max(4, Math.min(x, window.innerWidth - 300)), top: Math.max(4, Math.min(y, window.innerHeight - 40 * items.length - 16)) }}>
+  return <div ref={ref} className={`commit-menu ${className}`.trim()} role="menu" aria-label={label} style={{
+    width: 'var(--context-menu-width, 332px)',
+    left: `clamp(4px, ${x}px, calc(100vw - var(--context-menu-width, 332px) - 4px))`,
+    top: Math.max(4, Math.min(y, window.innerHeight - 40 * items.length - 16)),
+  }}>
     {items.map((item, index) => item ? <button key={item.label} role="menuitem" className={item.danger ? 'menu-danger' : undefined} disabled={item.disabled} onClick={() => { onClose(); item.run() }}>{item.label}</button> : <div className="commit-menu-divider" role="separator" key={'divider' + index}/>)}
   </div>
 }

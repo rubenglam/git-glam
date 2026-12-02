@@ -33,16 +33,43 @@ pub async fn browse_files(dir: String, path: String) -> Result<Vec<Entry>, Strin
     }).await.map_err(|e| e.to_string())?
 }
 
+const FILE_PREVIEW_LIMIT: usize = 1_048_576;
+
+#[derive(Serialize)]
+pub struct FilePreview {
+    content: String,
+    truncated: bool,
+}
+
+fn read_preview(file: impl Read) -> Result<FilePreview, String> {
+    let mut bytes = Vec::new();
+    file.take(FILE_PREVIEW_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    let truncated = bytes.len() > FILE_PREVIEW_LIMIT;
+    bytes.truncate(FILE_PREVIEW_LIMIT);
+    if bytes.contains(&0) {
+        return Err("No se puede mostrar un archivo binario.".into());
+    }
+    let content = match String::from_utf8(bytes) {
+        Ok(content) => content,
+        Err(error) if truncated && error.utf8_error().error_len().is_none() => {
+            let end = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(end);
+            String::from_utf8(bytes).map_err(|e| e.to_string())?
+        }
+        Err(_) => return Err("No se puede mostrar este archivo como texto UTF-8.".into()),
+    };
+    Ok(FilePreview { content, truncated })
+}
+
 #[tauri::command]
-pub async fn preview_file(dir: String, path: String) -> Result<String, String> {
+pub async fn preview_file(dir: String, path: String) -> Result<FilePreview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let target = resolve(&dir, &path)?;
         let file = fs::File::open(target).map_err(|e| e.to_string())?;
-        let mut bytes = Vec::new();
-        file.take(1_048_577).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() > 1_048_576 { return Err("El archivo supera el límite de 1 MB para la vista previa.".into()); }
-        if bytes.contains(&0) { return Err("No se puede mostrar un archivo binario.".into()); }
-        String::from_utf8(bytes).map_err(|_| "No se puede mostrar este archivo como texto UTF-8.".into())
+        read_preview(file)
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -155,8 +182,45 @@ fn is_ai_file(path: &str) -> bool {
 }
 
 #[cfg(test)]
-mod ai_file_tests {
-    use super::is_ai_file;
+mod tests {
+    use super::{FILE_PREVIEW_LIMIT, is_ai_file, read_preview};
+
+    #[test]
+    fn previews_text_at_and_above_the_limit() {
+        let mut bytes = vec![b'a'; FILE_PREVIEW_LIMIT];
+        let exact = read_preview(bytes.as_slice()).unwrap();
+        assert_eq!(exact.content.len(), FILE_PREVIEW_LIMIT);
+        assert!(!exact.truncated);
+
+        bytes.push(b'b');
+        let large = read_preview(bytes.as_slice()).unwrap();
+        assert_eq!(large.content, exact.content);
+        assert!(large.truncated);
+    }
+
+    #[test]
+    fn truncates_at_a_utf8_boundary() {
+        let mut bytes = vec![b'a'; FILE_PREVIEW_LIMIT - 1];
+        bytes.extend_from_slice("🦀".as_bytes());
+        let preview = read_preview(bytes.as_slice()).unwrap();
+        assert_eq!(preview.content.len(), FILE_PREVIEW_LIMIT - 1);
+        assert!(preview.truncated);
+    }
+
+    #[test]
+    fn rejects_binary_and_invalid_text() {
+        let mut binary = vec![b'a'; FILE_PREVIEW_LIMIT + 1];
+        binary[0] = 0;
+        assert_eq!(
+            read_preview(binary.as_slice()).err().unwrap(),
+            "No se puede mostrar un archivo binario."
+        );
+        assert_eq!(
+            read_preview(&[0xf0][..]).err().unwrap(),
+            "No se puede mostrar este archivo como texto UTF-8."
+        );
+    }
+
     #[test]
     fn detects_assistant_files_without_matching_unrelated_files() {
         for path in ["AGENTS.md", "src/CLAUDE.md", ".codex/config.toml", ".claude/agents/reviewer.md", ".github/agents/test.agent.md", ".cursor/rules/test.mdc", ".mcp.json", ".claude-plugin/marketplace.json"] { assert!(is_ai_file(path), "{path}"); }

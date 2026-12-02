@@ -100,7 +100,7 @@ export function useProjects({ setBusy, setError, groupTabs, repoVersion }: Optio
     catch (e) { setProjects(previous); setError(errorMessage(e)) }
     finally {
       setBusy(false)
-      if (focusPath) requestAnimationFrame(() => [...document.querySelectorAll<HTMLElement>('.project-tabs-list button')].find(button => button.dataset.projectPath === focusPath)?.focus())
+      if (focusPath) requestAnimationFrame(() => [...document.querySelectorAll<HTMLElement>('.project-tabs-list [data-project-path], .project-switcher-list [data-project-path]')].find(button => button.dataset.projectPath === focusPath)?.focus())
     }
   }
   const reorderTabs = (nextVisible: any[], focusPath?: string) => reorderProjects(mergeVisibleOrder(projects, nextVisible, isHidden), focusPath)
@@ -115,6 +115,6 @@ export function useProjects({ setBusy, setError, groupTabs, repoVersion }: Optio
 
   return {
     projects, setProjects, folders, setFolders, activeProject, setActiveProject, defaultProject, setDefaultProject, showProjects, setShowProjects, statuses, visibleProjects,
-    hideTab, hideFolder, setDefault, toggleDefault, folderAction, moveProject, moveTab, saveAppearance, saveCommand, reorderTabs, reorderFolders,
+    hideTab, hideFolder, setDefault, toggleDefault, folderAction, moveProject, moveTab, saveAppearance, saveCommand, reorderProjects, reorderTabs, reorderFolders,
   }
 }

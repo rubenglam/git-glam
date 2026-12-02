@@ -1,23 +1,16 @@
+use super::runner;
 use crate::history::git;
+use runner::Run;
 use std::{
-    collections::HashMap,
-    io::{Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    process::Command,
+    sync::{Arc, atomic::Ordering},
     thread,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, State};
-struct Run {
-    cancelled: AtomicBool,
-    child: Mutex<Option<Child>>,
-}
 #[derive(Default)]
-pub struct MessageRuns(Mutex<HashMap<String, Arc<Run>>>);
+pub struct MessageRuns(runner::Runs);
 const SYSTEM: &str = "Eres un generador de mensajes de commit. Recibes un diff de git por la entrada estándar. Responde SOLO con el mensaje de commit en formato Conventional Commits (tipo(ámbito opcional): resumen en imperativo, máximo 72 caracteres), opcionalmente seguido de una línea en blanco y un cuerpo breve. Sin comillas, sin bloques de código, sin explicaciones. Escribe el mensaje en inglés.";
 fn changes(dir: &Path, limit: usize) -> Result<String, String> {
     let run = |args: &[&str]| git(dir, args, Duration::from_secs(60), 16 * 1024 * 1024);
@@ -68,66 +61,26 @@ fn generate(
         return Err("Generación cancelada".into());
     }
     let mut command = Command::new(program);
-    command
-        .args([
-            "-p",
-            "--model",
-            model,
-            "--tools",
-            "",
-            "--no-session-persistence",
-            "--disable-slash-commands",
-            "--strict-mcp-config",
-            "--mcp-config",
-            "{\"mcpServers\":{}}",
-            "--effort",
-            "low",
-            "--system-prompt",
-            SYSTEM,
-        ])
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("No se encontró la CLI «claude» o no se pudo iniciar: {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("No se pudo iniciar Claude")?;
-    let stdout = child.stdout.take().ok_or("No se pudo iniciar Claude")?;
-    let stderr = child.stderr.take().ok_or("No se pudo iniciar Claude")?;
-    {
-        let mut guard = run.child.lock().map_err(|e| e.to_string())?;
-        if run.cancelled.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Generación cancelada".into());
-        }
-        *guard = Some(child);
-    }
-    thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let read = |mut source: Box<dyn Read + Send>| {
-        thread::spawn(move || {
-            let mut buffer = [0; 8192];
-            let mut output = Vec::new();
-            while let Ok(n) = source.read(&mut buffer) {
-                if n == 0 {
-                    break;
-                }
-                let remain = (1024usize * 1024).saturating_sub(output.len());
-                output.extend_from_slice(&buffer[..n.min(remain)]);
-            }
-            String::from_utf8_lossy(&output).into_owned()
-        })
-    };
-    let out = read(Box::new(stdout));
-    let err = read(Box::new(stderr));
+    command.args([
+        "-p",
+        "--model",
+        model,
+        "--tools",
+        "",
+        "--no-session-persistence",
+        "--disable-slash-commands",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{\"mcpServers\":{}}",
+        "--effort",
+        "low",
+        "--system-prompt",
+        SYSTEM,
+    ]);
+    runner::configure(&mut command, dir);
+    let (stdout, stderr) = runner::spawn(&mut command, &run, input)?;
+    let out = runner::read_bounded(stdout);
+    let err = runner::read_bounded(stderr);
     let start = Instant::now();
     let status = loop {
         let mut guard = run.child.lock().map_err(|e| e.to_string())?;
@@ -136,7 +89,7 @@ fn generate(
             break status;
         }
         if run.cancelled.load(Ordering::SeqCst) || start.elapsed() > Duration::from_secs(60) {
-            let _ = child.kill();
+            let _ = runner::terminate(child);
             let _ = child.wait();
             drop(guard);
             let _ = out.join();
@@ -182,33 +135,17 @@ fn generate(
 }
 #[tauri::command]
 pub async fn generate_message(app: AppHandle, dir: String, id: String) -> Result<String, String> {
-    if !(6..=64).contains(&id.len())
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    if !runner::valid_id(&id, 6) {
         return Err("Identificador no válido".into());
     }
     let model = crate::settings::commit_model(&app)?;
     let limit = crate::settings::commit_diff_limit(&app)?;
-    let run = Arc::new(Run {
-        cancelled: AtomicBool::new(false),
-        child: Mutex::new(None),
-    });
-    {
-        let runs = app.state::<MessageRuns>();
-        let mut m = runs.0.lock().map_err(|e| e.to_string())?;
-        if m.contains_key(&id) {
-            return Err("Generación ya iniciada".into());
-        }
-        m.insert(id.clone(), run.clone());
-    }
+    let run = Arc::new(Run::default());
+    app.state::<MessageRuns>().0.insert(&id, run.clone())?;
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let result = generate(&dir, &model, limit, run, Path::new("claude"));
-        if let Ok(mut m) = app_clone.state::<MessageRuns>().0.lock() {
-            m.remove(&id);
-        }
+        app_clone.state::<MessageRuns>().0.remove(&id);
         result
     })
     .await
@@ -216,13 +153,7 @@ pub async fn generate_message(app: AppHandle, dir: String, id: String) -> Result
 }
 #[tauri::command]
 pub fn cancel_message(runs: State<'_, MessageRuns>, id: String) -> Result<(), String> {
-    if let Some(run) = runs.0.lock().map_err(|e| e.to_string())?.get(&id) {
-        run.cancelled.store(true, Ordering::SeqCst);
-        if let Some(child) = run.child.lock().map_err(|e| e.to_string())?.as_mut() {
-            let _ = child.kill();
-        }
-    }
-    Ok(())
+    runs.0.cancel(&id)
 }
 #[cfg(test)]
 mod tests {
@@ -242,7 +173,11 @@ mod tests {
         );
         assert!(changes(d, 12000).is_err());
         fs::write(d.join("new.txt"), "hello").unwrap();
-        assert!(changes(d, 12000).unwrap().contains("Nuevo archivo: new.txt"));
+        assert!(
+            changes(d, 12000)
+                .unwrap()
+                .contains("Nuevo archivo: new.txt")
+        );
         assert!(changes(d, 5).unwrap().ends_with("[…recortado]"));
     }
 }
@@ -278,10 +213,7 @@ mod process_tests {
                 .unwrap()
                 .success()
         );
-        let run = Arc::new(Run {
-            cancelled: AtomicBool::new(false),
-            child: Mutex::new(None),
-        });
+        let run = Arc::new(Run::default());
         let message = generate(repo.to_str().unwrap(), "test-model", 4000, run, &binary).unwrap();
         assert_eq!(message, "feat: add sample");
     }

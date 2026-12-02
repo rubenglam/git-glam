@@ -87,24 +87,24 @@ export function useReloadShortcut() {
   }, [])
 }
 
-// Ctrl+F or "/" focuses the settings search or opens the commit search; Escape closes the commit details.
-export function useSearchShortcuts(showSettings: boolean, openSearch: () => void, clearSelection: () => void) {
+// Ctrl+F or "/" finds the search field for the current view.
+export function useSearchShortcuts(showSettings: boolean, openSearch: () => void, clearSelection: () => void, searchTarget?: string) {
   const latest = useRef({ openSearch, clearSelection })
   latest.current = { openSearch, clearSelection }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const slash = e.key === '/' && !isTyping()
-      if (showSettings) {
-        if ((e.ctrlKey && e.key.toLowerCase() === 'f') || slash) { e.preventDefault(); document.querySelector<HTMLInputElement>('.settings-search input')?.focus() }
-        return
-      }
       if (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') || slash) {
+        const selector = showSettings ? '.settings-search input' : searchTarget ?? '.search-input'
+        const input = document.querySelector<HTMLInputElement>(selector)
+        if (input) { e.preventDefault(); input.focus(); return }
+        if (showSettings) return
         e.preventDefault(); latest.current.openSearch()
-        setTimeout(() => document.querySelector<HTMLInputElement>('.search-input')?.focus(), 0)
+        setTimeout(() => document.querySelector<HTMLInputElement>(selector)?.focus(), 0)
       }
-      if (e.key === 'Escape') latest.current.clearSelection()
+      if (e.key === 'Escape' && !showSettings && !searchTarget) latest.current.clearSelection()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSettings])
+  }, [showSettings, searchTarget])
 }
