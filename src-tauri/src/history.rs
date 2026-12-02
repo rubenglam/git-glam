@@ -10,6 +10,12 @@ use std::{
 };
 use wait_timeout::ChildExt;
 
+static DATE_ORDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_date_order(enabled: bool) {
+    DATE_ORDER.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 const PAGE_SIZE: usize = 500;
 const MAX_COMMITS: usize = 200_000;
 const MAX_OUTPUT: usize = 512 * 1024 * 1024;
@@ -39,7 +45,12 @@ pub struct History {
     pub(crate) stale: bool,
 }
 
-fn fingerprint(dir: &Path, show_remote: bool, head: &str) -> Result<String, String> {
+fn fingerprint(
+    dir: &Path,
+    show_remote: bool,
+    head: &str,
+    date_order: bool,
+) -> Result<String, String> {
     let mut args = vec![
         "for-each-ref",
         "--format=%(objectname) %(refname)",
@@ -51,6 +62,7 @@ fn fingerprint(dir: &Path, show_remote: bool, head: &str) -> Result<String, Stri
     }
     let refs = git(dir, &args, Duration::from_secs(15), 64 * 1024 * 1024)?;
     let mut hasher = DefaultHasher::new();
+    date_order.hash(&mut hasher);
     head.hash(&mut hasher);
     refs.hash(&mut hasher);
     Ok(format!("{:016x}", hasher.finish()))
@@ -213,6 +225,7 @@ pub(crate) fn history_page(
             return Err(error);
         }
     };
+    let date_order = DATE_ORDER.load(std::sync::atomic::Ordering::Relaxed);
     let count = (limit + 1).to_string();
     let mut args = vec!["log", "--branches"];
     if show_remote {
@@ -221,7 +234,11 @@ pub(crate) fn history_page(
     args.extend([
         "--tags",
         "HEAD",
-        "--topo-order",
+        if date_order {
+            "--date-order"
+        } else {
+            "--topo-order"
+        },
         "--skip",
         skip_arg.as_str(),
         "-n",
@@ -230,7 +247,7 @@ pub(crate) fn history_page(
     ]);
     // The fingerprint runs alongside the log so its cost is hidden behind Git's own work.
     let (before, log) = thread::scope(|scope| {
-        let before = scope.spawn(|| fingerprint(dir, show_remote, &head));
+        let before = scope.spawn(|| fingerprint(dir, show_remote, &head, date_order));
         let log = git(dir, &args, Duration::from_secs(120), MAX_OUTPUT);
         let before = before
             .join()
@@ -291,7 +308,7 @@ pub(crate) fn history_page(
         })
         .collect();
     // Refs moved while Git was reading: a continuation page could skip or repeat commits.
-    let stale = expected.is_some() && fingerprint(dir, show_remote, &head)? != before;
+    let stale = expected.is_some() && fingerprint(dir, show_remote, &head, date_order)? != before;
     let has_more = commits.len() > limit;
     commits.truncate(limit);
     if stale {
@@ -368,6 +385,10 @@ mod tests {
         assert!(!all.has_more);
         let first = history_page(dir, false, Some(1), 0, None).unwrap();
         assert!(!first.fingerprint.is_empty() && !first.stale);
+        assert_ne!(
+            fingerprint(dir, false, &first.head, false).unwrap(),
+            fingerprint(dir, false, &first.head, true).unwrap()
+        );
         let second = history_page(dir, false, Some(1), 1, Some(&first.fingerprint)).unwrap();
         assert_eq!(second.commits.len(), 1);
         assert_eq!(second.commits[0].subject, "commit 1");

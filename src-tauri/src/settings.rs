@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Default)]
 pub struct SettingsLock(Mutex<()>);
 fn defaults() -> Value {
-    json!({"showAI":true,"showAIAgent":true,"showAIReview":true,"showAICommit":true,"showAIImprovements":true,"showRemote":true,"leftOpen":true,"rightOpen":true,"explorerIconsOnly":true,"projectTabsOnTop":false,"groupTabs":false,"showUngroupedLabel":false,"showHeadBadge":true,"tabLabelWidth":220,"autoFetchMinutes":0,"layoutDensity":"comfortable","theme":"dark","branchPalette":{"preset":"classic","custom":["#009ce9","#e30094","#00d625","#e69a00","#aa00e8","#ee4c4c","#00cabc"]},"agentModel":"claude-sonnet-5-5","agentEffort":"medium","chatModel":"","summaryModel":"claude-haiku-5-5","reviewModel":"","commitModel":"claude-haiku-5-5","commitSpeed":"normal","improvementsModel":""})
+    json!({"showAI":true,"showAIAgent":true,"showAIReview":true,"showAICommit":true,"showAIImprovements":true,"showRemote":true,"historyOrder":"topo","leftOpen":true,"rightOpen":true,"explorerIconsOnly":true,"projectTabsOnTop":false,"groupTabs":false,"showUngroupedLabel":false,"showHeadBadge":true,"tabLabelWidth":220,"autoFetchMinutes":0,"layoutDensity":"comfortable","theme":"dark","branchPalette":{"preset":"classic","custom":["#009ce9","#e30094","#00d625","#e69a00","#aa00e8","#ee4c4c","#00cabc"]},"agentModel":"claude-sonnet-5-5","agentEffort":"medium","chatModel":"","summaryModel":"claude-haiku-5-5","reviewModel":"","commitModel":"claude-haiku-5-5","commitSpeed":"normal","improvementsModel":""})
 }
 fn valid(key: &str, value: &Value) -> bool {
     let models = [
@@ -29,6 +29,9 @@ fn valid(key: &str, value: &Value) -> bool {
         "commitSpeed" => value
             .as_str()
             .is_some_and(|v| ["normal", "fast"].contains(&v)),
+        "historyOrder" => value
+            .as_str()
+            .is_some_and(|v| ["topo", "date"].contains(&v)),
         "theme" => value
             .as_str()
             .is_some_and(|v| ["light", "dark"].contains(&v)),
@@ -37,9 +40,30 @@ fn valid(key: &str, value: &Value) -> bool {
             .is_some_and(|v| ["comfortable", "compact"].contains(&v)),
         "tabLabelWidth" => value.as_u64().is_some_and(|v| (80..=400).contains(&v)),
         "autoFetchMinutes" => value.as_u64().is_some_and(|v| v <= 120),
-        "branchPalette" => value.get("preset").and_then(Value::as_str).is_some_and(|v| ["classic", "ocean", "forest", "sunset", "pastel", "custom"].contains(&v))
-            && value.get("custom").and_then(Value::as_array).is_some_and(|colors| (2..=24).contains(&colors.len()) && colors.iter().all(|color| color.as_str().is_some_and(|v| v.len() == 7 && v.starts_with('#') && v[1..].bytes().all(|b| b.is_ascii_hexdigit()))))
-            && value.get("name").map_or(true, |name| name.as_str().is_some_and(|v| v.chars().count() <= 32)),
+        "branchPalette" => {
+            value
+                .get("preset")
+                .and_then(Value::as_str)
+                .is_some_and(|v| {
+                    ["classic", "ocean", "forest", "sunset", "pastel", "custom"].contains(&v)
+                })
+                && value
+                    .get("custom")
+                    .and_then(Value::as_array)
+                    .is_some_and(|colors| {
+                        (2..=24).contains(&colors.len())
+                            && colors.iter().all(|color| {
+                                color.as_str().is_some_and(|v| {
+                                    v.len() == 7
+                                        && v.starts_with('#')
+                                        && v[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                                })
+                            })
+                    })
+                && value.get("name").map_or(true, |name| {
+                    name.as_str().is_some_and(|v| v.chars().count() <= 32)
+                })
+        }
         _ => defaults().get(key).is_some_and(Value::is_boolean) && value.is_boolean(),
     }
 }
@@ -82,7 +106,9 @@ fn path(app: &AppHandle) -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn read_settings(app: AppHandle, lock: State<'_, SettingsLock>) -> Result<Value, String> {
     let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    read(&path(&app)?)
+    let state = read(&path(&app)?)?;
+    crate::history::set_date_order(state["historyOrder"] == "date");
+    Ok(state)
 }
 #[tauri::command]
 pub fn set_setting(
@@ -99,6 +125,7 @@ pub fn set_setting(
     let mut state = read(&file)?;
     state[&key] = value;
     write(&file, &state)?;
+    crate::history::set_date_order(state["historyOrder"] == "date");
     Ok(state)
 }
 #[tauri::command]
@@ -130,7 +157,8 @@ pub async fn export_settings(app: AppHandle) -> Result<bool, String> {
             return Ok(false);
         };
         let text = serde_json::to_string_pretty(&state).map_err(|e| e.to_string())?;
-        fs::write(&target, text).map_err(|e| format!("No se pudieron exportar los ajustes: {e}"))?;
+        fs::write(&target, text)
+            .map_err(|e| format!("No se pudieron exportar los ajustes: {e}"))?;
         Ok(true)
     })
     .await
@@ -140,15 +168,21 @@ pub async fn export_settings(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub async fn import_settings(app: AppHandle) -> Result<Option<usize>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(source) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else {
+        let Some(source) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
             return Ok(None);
         };
         let bytes = fs::read(&source).map_err(|e| format!("No se pudo leer el archivo: {e}"))?;
         if bytes.len() > 1024 * 1024 {
             return Err("El archivo es demasiado grande para ser un archivo de ajustes".into());
         }
-        let imported: Value = serde_json::from_slice(&bytes).map_err(|_| "El archivo no es un JSON válido")?;
-        let imported = imported.as_object().ok_or("El archivo no contiene ajustes de Git Glam")?;
+        let imported: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "El archivo no es un JSON válido")?;
+        let imported = imported
+            .as_object()
+            .ok_or("El archivo no contiene ajustes de Git Glam")?;
         let known = defaults();
         let mut accepted = Vec::new();
         for (key, value) in imported {
@@ -156,7 +190,9 @@ pub async fn import_settings(app: AppHandle) -> Result<Option<usize>, String> {
                 continue;
             }
             if !valid(key, value) {
-                return Err(format!("El valor del ajuste «{key}» no es válido; no se importó nada"));
+                return Err(format!(
+                    "El valor del ajuste «{key}» no es válido; no se importó nada"
+                ));
             }
             accepted.push((key.clone(), value.clone()));
         }
@@ -172,6 +208,7 @@ pub async fn import_settings(app: AppHandle) -> Result<Option<usize>, String> {
             state[&key] = value;
         }
         write(&file, &state)?;
+        crate::history::set_date_order(state["historyOrder"] == "date");
         Ok(Some(count))
     })
     .await
@@ -188,9 +225,17 @@ pub fn reveal_settings_file(app: AppHandle, lock: State<'_, SettingsLock>) -> Re
         file
     };
     #[cfg(windows)]
-    let result = std::process::Command::new("explorer.exe").arg("/select,").arg(&file).spawn().map(|_| ());
+    let result = std::process::Command::new("explorer.exe")
+        .arg("/select,")
+        .arg(&file)
+        .spawn()
+        .map(|_| ());
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg("-R").arg(&file).spawn().map(|_| ());
+    let result = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&file)
+        .spawn()
+        .map(|_| ());
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let result = open::that(file.parent().unwrap_or(&file));
     result.map_err(|e| format!("No se pudo mostrar el archivo de ajustes: {e}"))
@@ -210,6 +255,9 @@ mod tests {
         assert!(!valid("theme", &json!("blue")));
         assert!(!valid("tabLabelWidth", &json!(999)));
         assert!(valid("showRemote", &json!(false)));
+        assert!(valid("historyOrder", &json!("topo")));
+        assert!(valid("historyOrder", &json!("date")));
+        assert!(!valid("historyOrder", &json!("invalid")));
         state["theme"] = json!("light");
         write(&f, &state).unwrap();
         state["showRemote"] = json!(false);
@@ -223,7 +271,11 @@ mod tests {
 /// Maximum number of characters of the diff sent to the commit-message generator.
 pub(crate) fn commit_diff_limit(app: &AppHandle) -> Result<usize, String> {
     let state = read(&path(app)?)?;
-    Ok(if state["commitSpeed"].as_str() == Some("fast") { 4000 } else { 12000 })
+    Ok(if state["commitSpeed"].as_str() == Some("fast") {
+        4000
+    } else {
+        12000
+    })
 }
 
 pub(crate) fn commit_model(app: &AppHandle) -> Result<String, String> {
